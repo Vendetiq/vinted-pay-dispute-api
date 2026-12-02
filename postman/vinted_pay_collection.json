@@ -1,0 +1,186 @@
+{
+  "info": {
+    "_postman_id": "c718c850-66ac-4aa3-8c3b-08b2dbb1827f",
+    "name": "Vinted Pay & Dispute API",
+    "description": "API workflow and state-machine checks for the Vinted Pay escrow simulation.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://127.0.0.1:8000", "type": "string" },
+    { "key": "order_id", "value": "", "type": "string" },
+    { "key": "idempotency_key", "value": "", "type": "string" }
+  ],
+  "item": [
+    {
+      "name": "Health and order lifecycle",
+      "item": [
+        {
+          "name": "Health check",
+          "request": { "method": "GET", "url": "{{base_url}}/health" },
+          "event": [{ "listen": "test", "script": { "type": ["text/javascript"], "exec": [
+            "pm.test('returns 200', function () { pm.response.to.have.status(200); });",
+            "pm.test('reports healthy status', function () { pm.expect(pm.response.json().status).to.eql('ok'); });"
+          ]}}]
+        },
+        {
+          "name": "Create order",
+          "event": [
+            { "listen": "prerequest", "script": { "type": ["text/javascript"], "exec": ["pm.collectionVariables.set('idempotency_key', pm.variables.replaceIn('{{$guid}}'));"]}},
+            { "listen": "test", "script": { "type": ["text/javascript"], "exec": [
+              "pm.test('creates order with 201', function () { pm.response.to.have.status(201); });",
+              "const body = pm.response.json();",
+              "pm.test('returns order and calculated amounts', function () { pm.expect(body.id).to.be.a('string').and.not.empty; pm.expect(body.status).to.eql('HELD'); pm.expect(Number(body.fee)).to.eql(5.7); pm.expect(Number(body.total_amount)).to.eql(Number(body.item_price) + Number(body.fee)); });",
+              "pm.collectionVariables.set('order_id', body.id);"
+            ]}}
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Idempotency-Key", "value": "{{idempotency_key}}" }],
+            "body": { "mode": "raw", "raw": "{\n  \"buyer_id\": \"buyer-demo\",\n  \"seller_id\": \"seller-demo\",\n  \"item_price\": \"100.00\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{base_url}}/api/v1/orders"
+          }
+        },
+        {
+          "name": "Repeat create with same idempotency key",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Idempotency-Key", "value": "{{idempotency_key}}" }],
+            "body": { "mode": "raw", "raw": "{\n  \"buyer_id\": \"buyer-demo\",\n  \"seller_id\": \"seller-demo\",\n  \"item_price\": \"100.00\"\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{base_url}}/api/v1/orders"
+          },
+          "event": [{ "listen": "test", "script": { "type": ["text/javascript"], "exec": [
+            "const body = pm.response.json();",
+            "pm.test('returns 200 for an idempotent retry', function () { pm.response.to.have.status(200); });",
+            "pm.test('returns the original order id', function () { pm.expect(body.id).to.eql(pm.collectionVariables.get('order_id')); pm.expect(body.status).to.eql('HELD'); });"
+          ]}}]
+        },
+        {
+          "name": "List orders",
+          "request": { "method": "GET", "url": "{{base_url}}/api/v1/orders" },
+          "event": [{ "listen": "test", "script": { "type": ["text/javascript"], "exec": [
+            "pm.test('returns order list', function () { pm.response.to.have.status(200); pm.expect(pm.response.json()).to.be.an('array'); });"
+          ]}}]
+        },
+        {
+          "name": "List orders filtered by HELD",
+          "request": { "method": "GET", "url": "{{base_url}}/api/v1/orders?status=HELD" },
+          "event": [{ "listen": "test", "script": { "type": ["text/javascript"], "exec": [
+            "pm.test('returns only HELD orders', function () { pm.response.to.have.status(200); pm.expect(pm.response.json()).to.be.an('array').that.is.not.empty; pm.expect(pm.response.json().every(function (order) { return order.status === 'HELD'; })).to.eql(true); });"
+          ]}}]
+        },
+        {
+          "name": "Get order details",
+          "request": { "method": "GET", "url": "{{base_url}}/api/v1/orders/{{order_id}}" },
+          "event": [{ "listen": "test", "script": { "type": ["text/javascript"], "exec": [
+            "const body = pm.response.json();",
+            "pm.test('returns the requested order', function () { pm.response.to.have.status(200); pm.expect(body.id).to.eql(pm.collectionVariables.get('order_id')); pm.expect(body.status).to.eql('HELD'); });"
+          ]}}]
+        },
+        {
+          "name": "Reject invalid HELD to COMPLETED transition",
+          "request": { "method": "POST", "url": "{{base_url}}/api/v1/orders/{{order_id}}/complete" },
+          "event": [{ "listen": "test", "script": { "type": ["text/javascript"], "exec": [
+            "const body = pm.response.json();",
+            "pm.test('rejects invalid transition with 409', function () { pm.response.to.have.status(409); });",
+            "pm.test('explains current state', function () { pm.expect(body.detail).to.be.a('string').and.include('HELD'); });"
+          ]}}]
+        },
+        {
+          "name": "Ship order",
+          "request": { "method": "POST", "url": "{{base_url}}/api/v1/orders/{{order_id}}/ship" },
+          "event": [{ "listen": "test", "script": { "type": ["text/javascript"], "exec": [
+            "pm.test('moves order to SHIPPED', function () { pm.response.to.have.status(200); pm.expect(pm.response.json().status).to.eql('SHIPPED'); });"
+          ]}}]
+        },
+        {
+          "name": "Deliver order",
+          "request": { "method": "POST", "url": "{{base_url}}/api/v1/orders/{{order_id}}/deliver" },
+          "event": [{ "listen": "test", "script": { "type": ["text/javascript"], "exec": [
+            "const body = pm.response.json();",
+            "pm.test('moves order to DELIVERED and sets timestamp', function () { pm.response.to.have.status(200); pm.expect(body.status).to.eql('DELIVERED'); pm.expect(body.delivered_at).to.be.a('string').and.not.empty; });"
+          ]}}]
+        },
+        {
+          "name": "Complete order",
+          "request": { "method": "POST", "url": "{{base_url}}/api/v1/orders/{{order_id}}/complete" },
+          "event": [{ "listen": "test", "script": { "type": ["text/javascript"], "exec": [
+            "pm.test('releases order to seller', function () { pm.response.to.have.status(200); pm.expect(pm.response.json().status).to.eql('COMPLETED'); });"
+          ]}}]
+        }
+      ]
+    },
+    {
+      "name": "Dispute resolution: refund",
+      "item": [
+        {
+          "name": "Create dispute order",
+          "event": [
+            { "listen": "prerequest", "script": { "type": ["text/javascript"], "exec": ["pm.collectionVariables.set('idempotency_key', pm.variables.replaceIn('{{$guid}}'));"]}},
+            { "listen": "test", "script": { "type": ["text/javascript"], "exec": [
+              "const body = pm.response.json();",
+              "pm.test('creates a new HELD order', function () { pm.response.to.have.status(201); pm.expect(body.status).to.eql('HELD'); });",
+              "pm.collectionVariables.set('order_id', body.id);"
+            ]}}
+          ],
+          "request": { "method": "POST", "header": [{ "key": "Idempotency-Key", "value": "{{idempotency_key}}" }], "body": { "mode": "raw", "raw": "{\n  \"buyer_id\": \"buyer-demo\",\n  \"seller_id\": \"seller-demo\",\n  \"item_price\": \"100.00\"\n}", "options": { "raw": { "language": "json" } } }, "url": "{{base_url}}/api/v1/orders" }
+        },
+        {
+          "name": "Ship dispute order",
+          "request": { "method": "POST", "url": "{{base_url}}/api/v1/orders/{{order_id}}/ship" },
+          "event": [{ "listen": "test", "script": { "type": ["text/javascript"], "exec": ["pm.test('returns SHIPPED', function () { pm.response.to.have.status(200); pm.expect(pm.response.json().status).to.eql('SHIPPED'); });"]}}]
+        },
+        {
+          "name": "Deliver dispute order",
+          "request": { "method": "POST", "url": "{{base_url}}/api/v1/orders/{{order_id}}/deliver" },
+          "event": [{ "listen": "test", "script": { "type": ["text/javascript"], "exec": ["pm.test('returns DELIVERED', function () { pm.response.to.have.status(200); pm.expect(pm.response.json().status).to.eql('DELIVERED'); });"]}}]
+        },
+        {
+          "name": "Open dispute",
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"reason\": \"Item differs from the description\",\n  \"evidence_url\": \"https://example.com/evidence/photo.jpg\"\n}", "options": { "raw": { "language": "json" } } }, "url": "{{base_url}}/api/v1/orders/{{order_id}}/dispute" },
+          "event": [{ "listen": "test", "script": { "type": ["text/javascript"], "exec": [
+            "const body = pm.response.json();",
+            "pm.test('opens dispute inside the window', function () { pm.response.to.have.status(200); pm.expect(body.status).to.eql('DISPUTED'); pm.expect(body.dispute_reason).to.eql('Item differs from the description'); });"
+          ]}}]
+        },
+        {
+          "name": "Resolve dispute: refund buyer",
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"decision\": \"refund\"\n}", "options": { "raw": { "language": "json" } } }, "url": "{{base_url}}/api/v1/orders/{{order_id}}/resolve" },
+          "event": [{ "listen": "test", "script": { "type": ["text/javascript"], "exec": ["pm.test('refunds buyer', function () { pm.response.to.have.status(200); pm.expect(pm.response.json().status).to.eql('REFUNDED'); });"]}}]
+        }
+      ]
+    },
+    {
+      "name": "Dispute resolution: release",
+      "item": [
+        {
+          "name": "Create release order",
+          "event": [
+            { "listen": "prerequest", "script": { "type": ["text/javascript"], "exec": ["pm.collectionVariables.set('idempotency_key', pm.variables.replaceIn('{{$guid}}'));"]}},
+            { "listen": "test", "script": { "type": ["text/javascript"], "exec": ["const body = pm.response.json(); pm.test('creates a new order', function () { pm.response.to.have.status(201); pm.expect(body.status).to.eql('HELD'); }); pm.collectionVariables.set('order_id', body.id);"]}}
+          ],
+          "request": { "method": "POST", "header": [{ "key": "Idempotency-Key", "value": "{{idempotency_key}}" }], "body": { "mode": "raw", "raw": "{\n  \"buyer_id\": \"buyer-demo\",\n  \"seller_id\": \"seller-demo\",\n  \"item_price\": \"100.00\"\n}", "options": { "raw": { "language": "json" } } }, "url": "{{base_url}}/api/v1/orders" }
+        },
+        {
+          "name": "Ship release order",
+          "request": { "method": "POST", "url": "{{base_url}}/api/v1/orders/{{order_id}}/ship" },
+          "event": [{ "listen": "test", "script": { "type": ["text/javascript"], "exec": ["pm.test('returns SHIPPED', function () { pm.response.to.have.status(200); pm.expect(pm.response.json().status).to.eql('SHIPPED'); });"]}}]
+        },
+        {
+          "name": "Deliver release order",
+          "request": { "method": "POST", "url": "{{base_url}}/api/v1/orders/{{order_id}}/deliver" },
+          "event": [{ "listen": "test", "script": { "type": ["text/javascript"], "exec": ["pm.test('returns DELIVERED', function () { pm.response.to.have.status(200); pm.expect(pm.response.json().status).to.eql('DELIVERED'); });"]}}]
+        },
+        {
+          "name": "Open release dispute",
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"reason\": \"Seller submitted proof of shipment\",\n  \"evidence_url\": \"https://example.com/evidence/shipping.jpg\"\n}", "options": { "raw": { "language": "json" } } }, "url": "{{base_url}}/api/v1/orders/{{order_id}}/dispute" },
+          "event": [{ "listen": "test", "script": { "type": ["text/javascript"], "exec": ["pm.test('opens release dispute', function () { pm.response.to.have.status(200); pm.expect(pm.response.json().status).to.eql('DISPUTED'); });"]}}]
+        },
+        {
+          "name": "Resolve dispute: release to seller",
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"decision\": \"release\"\n}", "options": { "raw": { "language": "json" } } }, "url": "{{base_url}}/api/v1/orders/{{order_id}}/resolve" },
+          "event": [{ "listen": "test", "script": { "type": ["text/javascript"], "exec": ["pm.test('releases funds to seller', function () { pm.response.to.have.status(200); pm.expect(pm.response.json().status).to.eql('COMPLETED'); });"]}}]
+        }
+      ]
+    }
+  ]
+}
